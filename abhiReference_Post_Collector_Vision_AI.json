@@ -1,0 +1,549 @@
+{
+  "name": "Reference Post Collector (Vision AI)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "collect-references",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [-400, 0],
+      "id": "wh-collect-001",
+      "name": "Webhook",
+      "webhookId": "collect-ref-webhook-001"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare image URLs for looping\nconst body = $json.body;\nconst tenantId = body.tenant_id;\nconst imageUrls = body.image_urls || [];\nconst captions = body.captions || [];\n\nconst results = imageUrls.map((url, idx) => ({\n  json: {\n    tenant_id: tenantId,\n    image_url: url,\n    caption: captions[idx] || '',\n    image_index: idx\n  }\n}));\n\nif (results.length === 0) {\n  return [{ json: { error: 'No image URLs provided', tenant_id: tenantId } }];\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-160, 0],
+      "id": "prep-imgs-001",
+      "name": "Prepare Image URLs"
+    },
+    {
+      "parameters": {
+        "options": {
+          "batchSize": 1
+        }
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [80, 0],
+      "id": "loop-imgs-001",
+      "name": "Loop Over Each Image"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.image_url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          },
+          "redirect": {
+            "redirect": {
+              "followRedirects": true,
+              "maxRedirects": 5
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [320, 0],
+      "id": "download-img-001",
+      "name": "Download Image from Drive",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "Tb0ZBCwxP8jgwxoQ",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Convert binary image to base64 for GPT-4o Vision\nconst binaryKey = Object.keys($binary)[0];\nif (!binaryKey) {\n  return [{ json: { error: 'No binary data found', tenant_id: $('Loop Over Each Image').first().json.tenant_id } }];\n}\nconst binaryData = $binary[binaryKey];\nconst base64 = binaryData.data;\nconst mimeType = binaryData.mimeType || 'image/jpeg';\n\nreturn [{\n  json: {\n    tenant_id: $('Loop Over Each Image').first().json.tenant_id,\n    image_url: $('Loop Over Each Image').first().json.image_url,\n    image_index: $('Loop Over Each Image').first().json.image_index,\n    image_base64: base64,\n    image_mime_type: mimeType\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [560, 0],
+      "id": "base64-conv-001",
+      "name": "Convert to Base64"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o\",\n  \"max_tokens\": 1500,\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert Instagram content and visual design analyst. You analyze Instagram post images and extract structured design information. Always return ONLY valid JSON, no markdown, no explanation, no code blocks.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": [\n        {\n          \"type\": \"text\",\n          \"text\": \"Analyze this Instagram post image and extract ALL the following information. Return ONLY a valid JSON object:\\n\\n{\\n  \\\"caption_text\\\": \\\"Any text/caption visible ON the image itself\\\",\\n  \\\"headline\\\": \\\"The main headline text on the image (if any)\\\",\\n  \\\"subheadline\\\": \\\"Supporting text on the image (if any)\\\",\\n  \\\"dominant_colors\\\": [\\\"#hex1\\\", \\\"#hex2\\\", \\\"#hex3\\\"],\\n  \\\"color_palette_description\\\": \\\"Description of the color scheme\\\",\\n  \\\"layout_type\\\": \\\"e.g., centered text, split layout, asymmetric grid, minimal, etc.\\\",\\n  \\\"typography_style\\\": \\\"Description of fonts: bold/thin, serif/sans-serif, size hierarchy, casing\\\",\\n  \\\"visual_elements\\\": \\\"Description of shapes, icons, illustrations, geometric elements, textures\\\",\\n  \\\"overall_mood\\\": \\\"e.g., professional, playful, minimal, bold, elegant, energetic\\\",\\n  \\\"design_patterns\\\": \\\"Specific patterns: flat colors, gradients, overlapping elements, whitespace, layering\\\",\\n  \\\"content_theme\\\": \\\"What topic/theme the post is about\\\",\\n  \\\"cta_present\\\": true or false,\\n  \\\"cta_text\\\": \\\"The call-to-action text if present, empty string if not\\\"\\n}\"\n        },\n        {\n          \"type\": \"image_url\",\n          \"image_url\": {\n            \"url\": \"data:{{ $json.image_mime_type }};base64,{{ $json.image_base64 }}\",\n            \"detail\": \"high\"\n          }\n        }\n      ]\n    }\n  ]\n}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [800, 0],
+      "id": "vision-ai-001",
+      "name": "GPT-4o Vision Analyze",
+      "credentials": {
+        "openAiApi": {
+          "id": "qn8tbGJhpXB5tOqJ",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse the GPT-4o Vision response\nlet raw = '';\ntry {\n  raw = $json.choices[0].message.content;\n} catch (e) {\n  return [{ json: { error: 'No vision response', tenant_id: $('Loop Over Each Image').first().json.tenant_id, image_index: $('Loop Over Each Image').first().json.image_index } }];\n}\n\nlet parsed;\ntry {\n  // Try direct parse\n  parsed = JSON.parse(raw);\n} catch (err) {\n  // Try extracting JSON from markdown code blocks\n  const match = raw.match(/```(?:json)?\\s*([\\s\\S]*?)```/);\n  if (match) {\n    try {\n      parsed = JSON.parse(match[1].trim());\n    } catch {\n      // Last resort: find JSON object\n      const jsonMatch = raw.match(/\\{[\\s\\S]*\\}/);\n      parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : { error: 'parse_failed', raw_response: raw.substring(0, 500) };\n    }\n  } else {\n    const jsonMatch = raw.match(/\\{[\\s\\S]*\\}/);\n    if (jsonMatch) {\n      try {\n        parsed = JSON.parse(jsonMatch[0]);\n      } catch {\n        parsed = { error: 'parse_failed', raw_response: raw.substring(0, 500) };\n      }\n    } else {\n      parsed = { error: 'no_json_found', raw_response: raw.substring(0, 500) };\n    }\n  }\n}\n\nreturn [{\n  json: {\n    tenant_id: $('Loop Over Each Image').first().json.tenant_id,\n    image_url: $('Loop Over Each Image').first().json.image_url,\n    image_index: $('Loop Over Each Image').first().json.image_index,\n    analysis: parsed,\n    style_analysis_json: JSON.stringify(parsed),\n    caption_text: parsed.caption_text || parsed.headline || ('Post ' + $('Loop Over Each Image').first().json.image_index)\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1040, 0],
+      "id": "parse-vision-001",
+      "name": "Parse Vision Response"
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_REFERENCE_POSTS_TABLE_ID",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "tenant_id": "={{ $json.tenant_id }}",
+            "caption_text": "={{ $json.caption_text }}",
+            "style_analysis": "={{ $json.style_analysis_json }}",
+            "analyzed_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "tenant_id",
+              "displayName": "tenant_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "caption_text",
+              "displayName": "caption_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "style_analysis",
+              "displayName": "style_analysis",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "analyzed_at",
+              "displayName": "analyzed_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [1280, 0],
+      "id": "store-refpost-001",
+      "name": "Store in reference_posts"
+    },
+    {
+      "parameters": {
+        "jsCode": "// After loop completes, collect all individual analyses\n// We need to get all items that passed through the loop\nconst items = $input.all();\n\n// The tenant_id should be consistent across all items\nlet tenantId = 'unknown';\nconst analyses = [];\n\nfor (const item of items) {\n  if (item.json.tenant_id) tenantId = item.json.tenant_id;\n  \n  let analysis;\n  if (item.json.style_analysis_json) {\n    try {\n      analysis = JSON.parse(item.json.style_analysis_json);\n    } catch {\n      analysis = item.json.analysis || {};\n    }\n  } else if (item.json.analysis) {\n    analysis = item.json.analysis;\n  } else {\n    continue;\n  }\n  analyses.push(analysis);\n}\n\nif (analyses.length === 0) {\n  return [{ json: { tenant_id: tenantId, total_references: 0, error: 'No analyses collected' } }];\n}\n\n// Aggregate colors, layouts, moods\nconst allColors = [...new Set(analyses.flatMap(a => a.dominant_colors || []))];\nconst allLayouts = [...new Set(analyses.map(a => a.layout_type).filter(Boolean))];\nconst allMoods = [...new Set(analyses.map(a => a.overall_mood).filter(Boolean))];\nconst allTypography = analyses.map(a => a.typography_style).filter(Boolean);\nconst allPatterns = analyses.map(a => a.design_patterns).filter(Boolean);\nconst allElements = analyses.map(a => a.visual_elements).filter(Boolean);\n\nreturn [{\n  json: {\n    tenant_id: tenantId,\n    total_references: analyses.length,\n    all_colors: allColors,\n    all_layouts: allLayouts,\n    all_moods: allMoods,\n    all_typography: allTypography,\n    all_patterns: allPatterns,\n    all_elements: allElements,\n    individual_analyses: analyses\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [320, 320],
+      "id": "aggregate-001",
+      "name": "Aggregate All Analyses"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-4.1",
+          "mode": "list",
+          "cachedResultName": "gpt-4.1"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [560, 520],
+      "id": "openai-model-001",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "qn8tbGJhpXB5tOqJ",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a design system analyst. Based on the analysis of {{ $json.total_references }} Instagram posts from the same brand, create a unified style reference.\n\nAll colors found across posts: {{ JSON.stringify($json.all_colors) }}\nAll layouts found: {{ JSON.stringify($json.all_layouts) }}\nAll moods found: {{ JSON.stringify($json.all_moods) }}\nAll typography styles: {{ JSON.stringify($json.all_typography) }}\nAll design patterns: {{ JSON.stringify($json.all_patterns) }}\nAll visual elements: {{ JSON.stringify($json.all_elements) }}\n\nFull individual analyses:\n{{ JSON.stringify($json.individual_analyses) }}\n\nCreate a concise unified style summary that captures the brand's visual identity. Return ONLY valid JSON with NO markdown, NO code blocks, NO explanation:\n\n{\n  \"dominant_colors\": [\"#hex1\", \"#hex2\", \"#hex3\", \"#hex4\"],\n  \"common_layouts\": [\"layout description 1\", \"layout description 2\"],\n  \"common_tones\": [\"tone1\", \"tone2\"],\n  \"typography_summary\": \"Concise description of typical typography used\",\n  \"style_tips\": \"2-3 sentences describing the overall visual style to replicate, including specific colors, shapes, and patterns to use\",\n  \"total_references\": {{ $json.total_references }}\n}",
+        "hasOutputParser": false,
+        "options": {},
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [560, 320],
+      "id": "gen-summary-001",
+      "name": "Generate Style Summary (LLM)"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse the LLM style summary\nconst raw = $json.text;\nlet parsed;\ntry {\n  parsed = JSON.parse(raw);\n} catch (err) {\n  // Try markdown extraction\n  const mdMatch = raw.match(/```(?:json)?\\s*([\\s\\S]*?)```/);\n  if (mdMatch) {\n    try { parsed = JSON.parse(mdMatch[1].trim()); } catch { parsed = null; }\n  }\n  if (!parsed) {\n    const jsonMatch = raw.match(/\\{[\\s\\S]*\\}/);\n    if (jsonMatch) {\n      try { parsed = JSON.parse(jsonMatch[0]); } catch { parsed = { error: 'parse_failed', raw: raw.substring(0, 500) }; }\n    } else {\n      parsed = { error: 'no_json_found', raw: raw.substring(0, 500) };\n    }\n  }\n}\n\nconst tenantId = $('Aggregate All Analyses').first().json.tenant_id;\n\nreturn [{\n  json: {\n    tenant_id: tenantId,\n    style_summary: parsed,\n    style_summary_string: JSON.stringify(parsed)\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [800, 320],
+      "id": "parse-summary-001",
+      "name": "Parse Style Summary"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://agentexhub-generated-images.s3.eu-north-1.amazonaws.com/{{ $json.tenant_id }}/references/style_summary.json",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "aws",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.style_summary_string }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1040, 320],
+      "id": "upload-s3-001",
+      "name": "Upload Style Summary to S3",
+      "credentials": {
+        "aws": {
+          "id": "Dc4aRMtHutYG5gqF",
+          "name": "AWS (IAM) account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "vHd6xCe9wRCaLeNf",
+          "mode": "list",
+          "cachedResultName": "reference_style_memory",
+          "cachedResultUrl": "/projects/mSwuHPg4gy0z7mCI/datatables/vHd6xCe9wRCaLeNf"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "tenant_id",
+              "keyValue": "={{ $json.tenant_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "has_style_reference": 1,
+            "style_summary": "={{ $('Parse Style Summary').first().json.style_summary_string }}",
+            "style_updated_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "has_style_reference",
+              "displayName": "has_style_reference",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "style_summary",
+              "displayName": "style_summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "style_updated_at",
+              "displayName": "style_updated_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [1280, 320],
+      "id": "mark-processed-001",
+      "name": "Update reference_style_memory"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Return success response to the calling workflow\nconst tenantId = $('Parse Style Summary').first().json.tenant_id;\nconst totalRefs = $('Aggregate All Analyses').first().json.total_references;\n\nreturn [{\n  json: {\n    success: true,\n    tenant_id: tenantId,\n    images_analyzed: totalRefs,\n    message: 'Reference posts analyzed and stored successfully'\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1520, 320],
+      "id": "respond-ok-001",
+      "name": "Respond Success"
+    },
+    {
+      "parameters": {
+        "content": "### Reference Post Collector (Vision AI)\n\n**Webhook:** POST /collect-references\n**Input:** { tenant_id, image_urls, captions }\n\n**FLOW:**\n1. Receive image URLs from Google Form Collector\n2. Loop each image → Download from Drive → Base64\n3. GPT-4o Vision analyzes each image\n4. Store each analysis in reference_posts data table\n5. After loop → Aggregate all analyses\n6. LLM generates unified style summary\n7. Upload style_summary.json to S3\n8. Update reference_style_memory table\n9. Return success\n\n**⚠️ SETUP REQUIRED:**\n1. Replace REPLACE_WITH_REFERENCE_POSTS_TABLE_ID\n   in 'Store in reference_posts' node\n   → Go to n8n Data Tables → reference_posts → copy ID from URL\n2. Verify OpenAI + AWS credentials are connected\n3. Test with 2-3 sample images first\n4. Google Drive auth may need adjustment\n   for downloading files",
+        "height": 520,
+        "width": 480
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-480, -320],
+      "id": "readme-001",
+      "name": "README"
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Prepare Image URLs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Image URLs": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Each Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Each Image": {
+      "main": [
+        [
+          {
+            "node": "Aggregate All Analyses",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Download Image from Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Image from Drive": {
+      "main": [
+        [
+          {
+            "node": "Convert to Base64",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to Base64": {
+      "main": [
+        [
+          {
+            "node": "GPT-4o Vision Analyze",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT-4o Vision Analyze": {
+      "main": [
+        [
+          {
+            "node": "Parse Vision Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Vision Response": {
+      "main": [
+        [
+          {
+            "node": "Store in reference_posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store in reference_posts": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Each Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate All Analyses": {
+      "main": [
+        [
+          {
+            "node": "Generate Style Summary (LLM)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Generate Style Summary (LLM)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Style Summary (LLM)": {
+      "main": [
+        [
+          {
+            "node": "Parse Style Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Style Summary": {
+      "main": [
+        [
+          {
+            "node": "Upload Style Summary to S3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Style Summary to S3": {
+      "main": [
+        [
+          {
+            "node": "Update reference_style_memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update reference_style_memory": {
+      "main": [
+        [
+          {
+            "node": "Respond Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "024e6094496fb70f01156dd4a72c6b94cfdb34567c3ac6354a6e65072a415551"
+  },
+  "tags": []
+}
